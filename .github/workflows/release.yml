@@ -24,13 +24,18 @@ jobs:
         # postinstall downloads from releases/download/v<package.json version> and npm
         # publishes <package.json version>, so the tag must be exactly v<version>
         # (prereleases included: tag v1.2.0-rc.1 requires "version": "1.2.0-rc.1").
+        # Forks never publish to npm, so they may also tag v<version>-<suffix>
+        # (for example v1.0.0-baseline.1) to release a rebuild of the same version.
         run: |
           v="v$(node -p 'require("./package.json").version')"
-          if [ "$GITHUB_REF_NAME" != "$v" ]; then
+          if [ "$GITHUB_REF_NAME" = "$v" ]; then
+            echo "tag $GITHUB_REF_NAME matches package.json"
+          elif [ "$GITHUB_REPOSITORY" != "SawyerHood/dev-browser" ] && [ "${GITHUB_REF_NAME#"$v"-}" != "$GITHUB_REF_NAME" ]; then
+            echo "fork release: tag $GITHUB_REF_NAME is package.json version $v plus a suffix"
+          else
             echo "::error::tag $GITHUB_REF_NAME does not match package.json version ($v)"
             exit 1
           fi
-          echo "tag $GITHUB_REF_NAME matches package.json"
       - run: bun install --frozen-lockfile
       - run: bun x tsc --noEmit
       - name: Build all targets
@@ -96,14 +101,25 @@ jobs:
             if (pkg.bin?.["dev-browser"] !== "bin/dev-browser.cjs") { console.error("wrong dev-browser bin mapping"); process.exit(1); }
             if (pkg.dependencies && Object.keys(pkg.dependencies).length) { console.error("package must not have runtime dependencies"); process.exit(1); }
           '
+      - name: Prerelease flag from package.json version
+        id: version
+        # Same as "tag contains -" upstream (tag == version); on a fork a suffixed tag of a
+        # stable version (v1.0.0-baseline.1) stays a regular release.
+        run: |
+          case "$(node -p 'require("./package.json").version')" in
+            *-*) echo "prerelease=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "prerelease=false" >> "$GITHUB_OUTPUT" ;;
+          esac
       - name: GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          prerelease: ${{ contains(github.ref_name, '-') }}
+          prerelease: ${{ steps.version.outputs.prerelease }}
           files: |
             dist/dev-browser-*
             dist/SHA256SUMS
       - name: npm publish via trusted publishing
+        # Only the upstream repository publishes to npm; forks stop at the GitHub release.
+        if: github.repository == 'SawyerHood/dev-browser'
         # Prereleases (version contains "-") go to the "next" dist-tag so `npm i -g dev-browser` stays on stable.
         run: |
           v="$(node -p 'require("./package.json").version')"

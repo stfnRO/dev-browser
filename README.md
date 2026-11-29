@@ -1,3 +1,25 @@
+> [!NOTE]
+> **About this fork.** `stfnRO/dev-browser` is [SawyerHood/dev-browser](https://github.com/SawyerHood/dev-browser) 1.0.0
+> plus one addition: a Linux x64 **baseline** binary for x86-64 CPUs without AVX2 or BMI2 (AMD FX, Phenom, older
+> Opteron, Intel before Haswell, many Atom, Celeron and Pentium chips). On those CPUs the upstream
+> `dev-browser-linux-x64` binary dies with `Illegal instruction (core dumped)`, even on `--version`. See upstream issue
+> [#145](https://github.com/SawyerHood/dev-browser/issues/145).
+>
+> The baseline binary is built by this fork's [release workflow](.github/workflows/release.yml) with
+> `--target=bun-linux-x64-baseline` and checked under QEMU on an emulated CPU without AVX2. It reports
+> `dev-browser 1.0.0`. Get it from the [releases](https://github.com/stfnRO/dev-browser/releases):
+>
+> ```bash
+> base=https://github.com/stfnRO/dev-browser/releases/latest/download
+> curl -fL --remote-name-all "$base/dev-browser-linux-x64-baseline" "$base/SHA256SUMS"
+> sha256sum --ignore-missing -c SHA256SUMS
+> sudo install -m 755 dev-browser-linux-x64-baseline /usr/local/bin/dev-browser
+> dev-browser --version
+> ```
+>
+> This fork publishes nothing to npm: `npm install -g dev-browser` still installs upstream. If your CPU has AVX2 and
+> BMI2 (`grep -wo -e avx2 -e bmi2 /proc/cpuinfo | sort -u` prints both), use upstream.
+
 <p align="center">
   <img src="assets/header.png" alt="Dev Browser - browser automation for coding agents" width="100%">
 </p>
