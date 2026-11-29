@@ -1,24 +1,123 @@
-> [!NOTE]
-> **About this fork.** `stfnRO/dev-browser` is [SawyerHood/dev-browser](https://github.com/SawyerHood/dev-browser) 1.0.0
-> plus one addition: a Linux x64 **baseline** binary for x86-64 CPUs without AVX2 or BMI2 (AMD FX, Phenom, older
-> Opteron, Intel before Haswell, many Atom, Celeron and Pentium chips). On those CPUs the upstream
-> `dev-browser-linux-x64` binary dies with `Illegal instruction (core dumped)`, even on `--version`. See upstream issue
-> [#145](https://github.com/SawyerHood/dev-browser/issues/145).
->
-> The baseline binary is built by this fork's [release workflow](.github/workflows/release.yml) with
-> `--target=bun-linux-x64-baseline` and checked under QEMU on emulated Intel Nehalem and AMD Piledriver (FX-4300
-> class) CPUs. It reports `dev-browser 1.0.0`. Get it from the [releases](https://github.com/stfnRO/dev-browser/releases):
->
-> ```bash
-> base=https://github.com/stfnRO/dev-browser/releases/latest/download
-> curl -fL --remote-name-all "$base/dev-browser-linux-x64-baseline" "$base/SHA256SUMS"
-> sha256sum --ignore-missing -c SHA256SUMS
-> sudo install -m 755 dev-browser-linux-x64-baseline /usr/local/bin/dev-browser
-> dev-browser --version
-> ```
->
-> This fork publishes nothing to npm: `npm install -g dev-browser` still installs upstream. If your CPU has AVX2 and
-> BMI2 (`grep -wo -e avx2 -e bmi2 /proc/cpuinfo | sort -u` prints both), use upstream.
+<h1 align="center">dev-browser for older x86-64 CPUs</h1>
+
+<p align="center">
+  <b>dev-browser 1.0.0, built to run on Linux machines without AVX2 or BMI2.</b><br>
+  A fork of <a href="https://github.com/SawyerHood/dev-browser">SawyerHood/dev-browser</a> that adds one release binary:
+  <code>dev-browser-linux-x64-baseline</code>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/stfnRO/dev-browser/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/stfnRO/dev-browser?label=release"></a>
+  <a href="https://github.com/SawyerHood/dev-browser/issues/145"><img alt="Upstream issue 145" src="https://img.shields.io/badge/upstream-issue%20%23145-blue"></a>
+  <img alt="Linux x64, x86-64-v2" src="https://img.shields.io/badge/linux%20x64-x86--64--v2-informational">
+  <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-green">
+</p>
+
+## Why this fork exists
+
+The official `dev-browser` 1.0.0 Linux x64 binary is compiled for **x86-64-v3** CPUs (AVX2 and BMI2). On anything
+older it cannot even print its version:
+
+```text
+$ dev-browser --version
+Illegal instruction (core dumped)
+```
+
+Plenty of home servers, old desktops and cheap mini PCs still run on such CPUs, and that is exactly where people like
+to park a headless browser for their coding agents. Upstream has no build for them yet
+([SawyerHood/dev-browser#145](https://github.com/SawyerHood/dev-browser/issues/145)), so this fork publishes one.
+
+The code is upstream 1.0.0. The only change is an extra build with Bun's `bun-linux-x64-baseline` target, which needs
+**x86-64-v2** (SSE4.2 and POPCNT) instead of AVX2 and BMI2. Same commands, same Puppeteer API, same named pages and
+daemon, and it reports `dev-browser 1.0.0`.
+
+## Do you need it?
+
+Ask your CPU:
+
+```bash
+for f in sse4_2 popcnt avx2 bmi2; do grep -qw "$f" /proc/cpuinfo && echo "$f yes" || echo "$f no"; done
+```
+
+| Your CPU has | Use |
+| --- | --- |
+| `avx2` **and** `bmi2` | Upstream: `npm install -g dev-browser`. You do not need this fork. |
+| `sse4_2` and `popcnt`, but no `avx2` or no `bmi2` | **This fork.** |
+| no `sse4_2` | Neither build runs on this CPU. |
+
+Typical CPUs that need this fork:
+
+| Family | Examples |
+| --- | --- |
+| Intel Core 1st to 3rd generation (Nehalem, Westmere, Sandy Bridge, Ivy Bridge) | i5-750, i7-2600, i5-3470, Xeon X5650, Xeon E5-2670 v2 |
+| Intel Atom, Celeron and Pentium without AVX2 | J1900, J4125, N5105, Pentium G4560, Celeron G5905 |
+| AMD Bulldozer, Piledriver and Steamroller | FX-4300, FX-8350, Opteron 6300, A10-7850K |
+| AMD Jaguar and Puma | Athlon 5350, GX-series embedded |
+
+CPUs too old for both builds: Intel Core 2 and first generation Atom, AMD Phenom II, Athlon II and other K10 chips.
+
+## Install
+
+```bash
+base=https://github.com/stfnRO/dev-browser/releases/latest/download
+curl -fL --remote-name-all "$base/dev-browser-linux-x64-baseline" "$base/SHA256SUMS"
+grep ' dev-browser-linux-x64-baseline$' SHA256SUMS | sha256sum -c - \
+  && sudo install -m 755 dev-browser-linux-x64-baseline /usr/local/bin/dev-browser
+dev-browser --version    # dev-browser 1.0.0
+dev-browser install      # only if dev-browser cannot find Chrome
+```
+
+The `install` only runs when the checksum matches.
+
+Then use it exactly as the [upstream docs](#quick-start) describe. To update, run the same commands against a newer
+release. To remove it, delete `/usr/local/bin/dev-browser`.
+
+> [!IMPORTANT]
+> This fork publishes nothing to npm. `npm install -g dev-browser` always installs the upstream package and its
+> AVX2 binary. If you also have that installed, check that `command -v dev-browser` prints `/usr/local/bin/dev-browser`.
+
+### Keeping the npm package (optional)
+
+Some agent setups expect the npm package (for its skill files or `npm update`). You can keep it and swap in the
+baseline binary, which the package's launcher runs as is:
+
+```bash
+sudo DEV_BROWSER_SKIP_DOWNLOAD=1 npm install -g dev-browser@1.0.0
+sudo install -m 755 dev-browser-linux-x64-baseline "$(npm root -g)/dev-browser/bin/dev-browser-bin"
+dev-browser --version
+```
+
+Drop `sudo` if your npm global prefix belongs to you (nvm, for example). Repeat the second line after every
+`npm update -g dev-browser`, because the upstream installer downloads the AVX2 binary again.
+
+## How the binaries are built and checked
+
+- Built by this repository's [release workflow](.github/workflows/release.yml) on GitHub Actions, from the tagged
+  commit. Nothing is built on a laptop and uploaded by hand.
+- Every release ships `SHA256SUMS` for all binaries.
+- Before the release is created, the baseline binary has to start under QEMU on emulated **Intel Nehalem** and **AMD
+  Piledriver** (FX-4300 class) CPUs, and the regular binary has to crash on the Piledriver model. If either check
+  fails, no release is published.
+- The release also carries rebuilt `linux-x64`, `linux-arm64`, `darwin-arm64` and `darwin-x64` binaries. They work,
+  but on those machines upstream is the better choice.
+
+## Tested on
+
+| Machine | OS | Result |
+| --- | --- | --- |
+| AMD FX-4300 (Piledriver: AVX, FMA, BMI1, no AVX2, no BMI2) | Ubuntu Server 26.04.1 | `--version`, Chrome launch and a headless page load all work |
+| QEMU `-cpu Nehalem` and `-cpu Opteron_G5` | Debian 13 | `--version` works, checked on every release |
+
+## Status
+
+This fork exists until upstream ships a baseline build. The change is small and kept upstream friendly: with it, the
+npm installer in this repository picks the baseline binary on its own when `/proc/cpuinfo` lacks `avx2` or `bmi2`, and
+gives a clear error on CPUs that cannot run either build. It can go upstream as a pull request. Once upstream ships a
+baseline build, use upstream.
+
+---
+
+<sub>Everything below is the upstream README of dev-browser 1.0.0, unchanged.</sub>
 
 <p align="center">
   <img src="assets/header.png" alt="Dev Browser - browser automation for coding agents" width="100%">
@@ -56,10 +155,6 @@ or point `DEV_BROWSER_CHROME` at another Chrome binary.
 If your package manager blocks lifecycle scripts, run `npm rebuild -g dev-browser`, `pnpm approve-builds -g
 dev-browser`, or `bun pm -g trust dev-browser`. The CLI will also try to download its binary on first use. For a
 private mirror, set `DEV_BROWSER_DOWNLOAD_BASE`; set `DEV_BROWSER_SKIP_DOWNLOAD=1` if you install the binary yourself.
-
-The default Linux x64 binary needs a CPU with AVX2 and BMI2 (Intel Haswell, AMD Excavator or newer). On older x64
-CPUs the installer picks `dev-browser-linux-x64-baseline` instead, based on `/proc/cpuinfo`. Set
-`DEV_BROWSER_BASELINE=1` to force the baseline build, or `DEV_BROWSER_BASELINE=0` to refuse it.
 
 ### Quick start
 

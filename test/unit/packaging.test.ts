@@ -33,8 +33,17 @@ const dl = require(path.join(ROOT, "scripts/download-binary.cjs")) as {
     cpuinfo?: string;
   }): { asset?: string; error?: string; baseline?: boolean };
   cpuNeedsBaseline(cpuinfo: string): boolean;
+  cpuTooOld(cpuinfo: string): boolean;
   findChecksum(sums: string, asset: string): string | null;
-  downloadBinary(opts?: { base?: string; dest?: string; log?: (m: string) => void }): Promise<{ dest: string }>;
+  downloadBinary(opts?: {
+    base?: string;
+    dest?: string;
+    log?: (m: string) => void;
+    platform?: string;
+    arch?: string;
+    env?: Record<string, string | undefined>;
+    cpuinfo?: string;
+  }): Promise<{ dest: string; asset: string }>;
   relinkGlobal(opts?: {
     env?: Record<string, string | undefined>;
     prefix?: string;
@@ -46,10 +55,19 @@ const dl = require(path.join(ROOT, "scripts/download-binary.cjs")) as {
 };
 
 const sha256 = (b: Buffer | string) => new Bun.CryptoHasher("sha256").update(b).digest("hex");
-const ASSET = dl.platformAsset().asset!;
+// The shim and postinstall run in child processes without DEV_BROWSER_BASELINE (runNode passes only
+// PATH and HOME), so compute the asset they will pick the same way: real CPU, no override.
+const ASSET = dl.platformAsset({ env: {} }).asset!;
+const BASELINE = "dev-browser-linux-x64-baseline";
+// FX-4300 (Piledriver): AVX, FMA, BMI1 but no AVX2 or BMI2, so the default build dies with SIGILL.
+const OLD_CPU = "processor\t: 0\nflags\t\t: fpu sse4_1 sse4_2 popcnt avx fma bmi1 f16c\n\nprocessor\t: 1\n";
+const NEW_CPU = "processor\t: 0\nflags\t\t: fpu sse4_2 popcnt avx avx2 fma bmi1 bmi2\n";
+// AMD K10 (Phenom II): SSE4a and POPCNT but no SSE4.2, below x86-64-v2.
+const K10_CPU = "flags\t\t: fpu sse3 sse4a popcnt abm\n";
 /** The published package has no src/, so messages must not promise a bun/TypeScript fallback. */
 const NO_BUN_FALLBACK = /fall ?back to bun|TypeScript entry|runs? .*with bun|DEV_BROWSER_SKIP_DOWNLOAD=1 npm rebuild/i;
 const FAKE_BIN = Buffer.from(`#!/bin/sh\necho "fake-dev-browser $*"\nexit 0\n`);
+const FAKE_BASELINE = Buffer.from(`#!/bin/sh\necho "fake-dev-browser-baseline $*"\nexit 0\n`);
 const tmpDirs: string[] = [];
 function tmp(prefix = "dev-browser-pkg-"): string {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -64,7 +82,13 @@ beforeAll(async () => {
   srv = await startServer({
     // good release: asset + matching sums (sha256sum-style, with a second unrelated line)
     [`/good/${ASSET}`]: () => new Response(FAKE_BIN, { headers: { "content-type": "application/octet-stream" } }),
-    "/good/SHA256SUMS": () => `${sha256("other")}  dev-browser-other-thing\n${sha256(FAKE_BIN)}  ${ASSET}\n`,
+    [`/good/${BASELINE}`]: () => new Response(FAKE_BASELINE),
+    "/good/SHA256SUMS": () =>
+      `${sha256("other")}  dev-browser-other-thing\n${sha256(FAKE_BIN)}  ${ASSET}\n` +
+      `${sha256(FAKE_BIN)}  dev-browser-linux-x64\n${sha256(FAKE_BASELINE)}  ${BASELINE}\n`,
+    // release made before the baseline build existed
+    "/old/dev-browser-linux-x64": () => new Response(FAKE_BIN),
+    "/old/SHA256SUMS": () => `${sha256(FAKE_BIN)}  dev-browser-linux-x64\n`,
     // bad release: sums do not match the asset
     [`/bad/${ASSET}`]: () => new Response(FAKE_BIN),
     "/bad/SHA256SUMS": () => `${"0".repeat(64)}  ${ASSET}\n`,
@@ -88,10 +112,7 @@ describe("download-binary module", () => {
     expect(ASSET).toMatch(/^dev-browser-(linux|darwin)-(x64|arm64)(-baseline)?$/);
   });
 
-  // FX-4300 (Piledriver): AVX, FMA, BMI1 but no AVX2 or BMI2, so the default build dies with SIGILL.
-  const OLD_CPU = "processor\t: 0\nflags\t\t: fpu sse4_1 sse4_2 popcnt avx fma bmi1 f16c\n\nprocessor\t: 1\n";
-  const NEW_CPU = "processor\t: 0\nflags\t\t: fpu sse4_2 popcnt avx avx2 fma bmi1 bmi2\n";
-  const NO_BMI2 = "flags\t\t: fpu sse4_2 avx avx2 fma bmi1\n";
+  const NO_BMI2 = "flags\t\t: fpu sse4_2 popcnt avx avx2 fma bmi1\n";
 
   test("cpuNeedsBaseline: true without avx2 or bmi2, false with both or when flags are unknown", () => {
     expect(dl.cpuNeedsBaseline(OLD_CPU)).toBe(true);
@@ -108,6 +129,32 @@ describe("download-binary module", () => {
     expect(dl.platformAsset({ ...linux, cpuinfo: "" }).asset).toBe("dev-browser-linux-x64");
     expect(dl.platformAsset({ platform: "linux", arch: "arm64", env: {}, cpuinfo: OLD_CPU }).asset).toBe("dev-browser-linux-arm64");
     expect(dl.platformAsset({ platform: "darwin", arch: "x64", env: {}, cpuinfo: OLD_CPU }).asset).toBe("dev-browser-darwin-x64");
+  });
+
+  test("CPUs below x86-64-v2 get a clear error instead of a binary that cannot run", () => {
+    expect(dl.cpuTooOld(K10_CPU)).toBe(true);
+    expect(dl.cpuTooOld(OLD_CPU)).toBe(false);
+    expect(dl.cpuTooOld("")).toBe(false);
+    const linux = { platform: "linux", arch: "x64" };
+    expect(dl.platformAsset({ ...linux, cpuinfo: K10_CPU, env: {} }).error).toMatch(/SSE4\.2 or POPCNT/);
+    // an explicit choice still wins (for example when a VM hides flags the CPU has)
+    expect(dl.platformAsset({ ...linux, cpuinfo: K10_CPU, env: { DEV_BROWSER_BASELINE: "1" } }).asset).toBe(BASELINE);
+  });
+
+  test("downloadBinary fetches and verifies the baseline asset on a CPU without AVX2/BMI2", async () => {
+    const dest = path.join(tmp(), "dev-browser-bin");
+    const r = await dl.downloadBinary({ base: goodBase, dest, platform: "linux", arch: "x64", env: {}, cpuinfo: OLD_CPU });
+    expect(r.asset).toBe(BASELINE);
+    expect(fs.readFileSync(dest)).toEqual(FAKE_BASELINE);
+  });
+
+  test("a release without the baseline asset fails with an explanation", async () => {
+    const dest = path.join(tmp(), "dev-browser-bin");
+    const opts = { base: srv.url("/old"), dest, platform: "linux", arch: "x64", env: {}, cpuinfo: OLD_CPU };
+    await expect(dl.downloadBinary(opts)).rejects.toThrow(/HTTP 404 .*needs dev-browser-linux-x64-baseline.*DEV_BROWSER_BASELINE=0/);
+    expect(fs.existsSync(dest)).toBe(false);
+    const forced = await dl.downloadBinary({ ...opts, env: { DEV_BROWSER_BASELINE: "0" } });
+    expect(forced.asset).toBe("dev-browser-linux-x64");
   });
 
   test("DEV_BROWSER_BASELINE=1/0 overrides CPU detection on Linux x64 only", () => {
@@ -309,6 +356,18 @@ describe("bin/dev-browser.cjs shim", () => {
     expect(r2.stdout.trim()).toBe("fake-dev-browser pages");
     expect(srv.hits.length).toBe(hitsMid);
   });
+
+  bunTest.skipIf(!HAS_NODE || process.platform !== "linux" || process.arch !== "x64")(
+    "SIGILL on Linux x64: explains how to get the baseline build",
+    async () => {
+      const pkg = fakePackage();
+      fs.writeFileSync(path.join(pkg, "bin/dev-browser-bin"), "#!/bin/sh\nkill -ILL $$\n", { mode: 0o755 });
+      const r = await runNode(path.join(pkg, "bin/dev-browser.cjs"), ["--version"], {}, pkg);
+      expect(r.code).toBe(1);
+      expect(r.stderr).toContain("killed by SIGILL");
+      expect(r.stderr).toMatch(/DEV_BROWSER_BASELINE=1 npm rebuild -g dev-browser|SSE4\.2 or POPCNT/);
+    },
+  );
 
   test("passes the binary's exit code through", async () => {
     const pkg = fakePackage();

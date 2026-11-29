@@ -23,11 +23,14 @@ function runBinary() {
     const why = r.error ? r.error.message : r.signal ? `killed by ${r.signal}` : "unknown error";
     console.error(`dev-browser: could not run the prebuilt binary ${bin}: ${why}`);
     if (r.signal === "SIGILL" && process.platform === "linux" && process.arch === "x64") {
-      // The default linux-x64 build needs AVX2 and BMI2; older CPUs need the baseline build.
+      // The default linux-x64 build needs AVX2 and BMI2. postinstall picks the baseline build on
+      // CPUs without them, so this mostly catches a binary copied from another machine or hidden CPU flags.
+      const p = dl.platformAsset();
       console.error(
-        "dev-browser: SIGILL usually means this CPU lacks AVX2/BMI2. Fetch the baseline build with:\n" +
-          "  DEV_BROWSER_BASELINE=1 npm rebuild -g dev-browser   (global install), or\n" +
-          "  rm " + bin + " && DEV_BROWSER_BASELINE=1 node " + dl.shimPath + " --version",
+        p.error
+          ? `dev-browser: ${p.error}.`
+          : "dev-browser: SIGILL means this binary uses CPU instructions this machine lacks. To download the baseline\n" +
+              "  build (no AVX2/BMI2), run `DEV_BROWSER_BASELINE=1 npm rebuild -g dev-browser` (drop -g for a project install).",
       );
     }
     console.error(

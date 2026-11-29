@@ -20,18 +20,21 @@ jobs:
       # npm trusted publishing requires npm >= 11.5.1. Authentication comes
       # from GitHub OIDC, so no long-lived NPM_TOKEN is needed.
       - run: npm install -g npm@latest
+        # Only the npm publish step needs it, and that step only runs upstream.
+        if: github.repository == 'SawyerHood/dev-browser'
       - name: Verify tag matches package.json version
         # postinstall downloads from releases/download/v<package.json version> and npm
         # publishes <package.json version>, so the tag must be exactly v<version>
         # (prereleases included: tag v1.2.0-rc.1 requires "version": "1.2.0-rc.1").
-        # Forks never publish to npm, so they may also tag v<version>-<suffix>
+        # Forks never publish to npm, so they may also tag v<version>-baseline.<n>
         # (for example v1.0.0-baseline.1) to release a rebuild of the same version.
         run: |
           v="v$(node -p 'require("./package.json").version')"
+          n="${GITHUB_REF_NAME#"$v"-baseline.}"
           if [ "$GITHUB_REF_NAME" = "$v" ]; then
             echo "tag $GITHUB_REF_NAME matches package.json"
-          elif [ "$GITHUB_REPOSITORY" != "SawyerHood/dev-browser" ] && [ "${GITHUB_REF_NAME#"$v"-}" != "$GITHUB_REF_NAME" ]; then
-            echo "fork release: tag $GITHUB_REF_NAME is package.json version $v plus a suffix"
+          elif [ "$GITHUB_REPOSITORY" != "SawyerHood/dev-browser" ] && [ "$n" != "$GITHUB_REF_NAME" ] && [ -n "$n" ] && [ -z "${n//[0-9]/}" ]; then
+            echo "fork release: tag $GITHUB_REF_NAME is package.json version $v plus -baseline.$n"
           else
             echo "::error::tag $GITHUB_REF_NAME does not match package.json version ($v)"
             exit 1
@@ -58,6 +61,7 @@ jobs:
           dist/dev-browser-linux-x64 --help | head -n 1
           (cd dist && sha256sum -c SHA256SUMS)
       - name: Smoke test linux-x64-baseline binary on emulated CPUs without AVX2/BMI2
+        timeout-minutes: 10
         # QEMU user mode emulates older CPU models: Nehalem (SSE4.2, no AVX) and Opteron_G5 (AMD
         # Piledriver such as the FX-4300: AVX, FMA, BMI1, no AVX2 or BMI2). It runs in a Debian
         # container because the runner's own glibc is built for x86-64-v3, so its loader would die
@@ -66,7 +70,7 @@ jobs:
           v="$(node -p 'require("./package.json").version')"
           chmod +x dist/dev-browser-linux-x64 dist/dev-browser-linux-x64-baseline
           docker run --rm -e V="$v" -v "$PWD/dist:/dist:ro" debian:trixie-slim bash -euc '
-            apt-get update -qq && apt-get install -y -qq qemu-user >/dev/null 2>&1
+            { apt-get update -qq && apt-get install -y -qq qemu-user >/dev/null; } || { echo "::error::could not install qemu-user in the container"; exit 1; }
             qemu-x86_64 --version | head -n 1
             for m in Nehalem Opteron_G5; do
               out=$(qemu-x86_64 -cpu $m /dist/dev-browser-linux-x64-baseline --version) || { echo "::error::baseline binary failed under -cpu $m"; exit 1; }
