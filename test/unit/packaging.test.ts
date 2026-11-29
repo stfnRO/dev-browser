@@ -34,6 +34,7 @@ const dl = require(path.join(ROOT, "scripts/download-binary.cjs")) as {
   }): { asset?: string; error?: string; baseline?: boolean };
   cpuNeedsBaseline(cpuinfo: string): boolean;
   cpuTooOld(cpuinfo: string): boolean;
+  cpuWarning(opts?: { platform?: string; arch?: string; cpuinfo?: string }): string | null;
   findChecksum(sums: string, asset: string): string | null;
   downloadBinary(opts?: {
     base?: string;
@@ -56,8 +57,9 @@ const dl = require(path.join(ROOT, "scripts/download-binary.cjs")) as {
 
 const sha256 = (b: Buffer | string) => new Bun.CryptoHasher("sha256").update(b).digest("hex");
 // The shim and postinstall run in child processes without DEV_BROWSER_BASELINE (runNode passes only
-// PATH and HOME), so compute the asset they will pick the same way: real CPU, no override.
-const ASSET = dl.platformAsset({ env: {} }).asset!;
+// PATH and HOME), and in-process downloadBinary() reads process.env: drop the override so both agree.
+delete process.env.DEV_BROWSER_BASELINE;
+const ASSET = dl.platformAsset().asset!;
 const BASELINE = "dev-browser-linux-x64-baseline";
 // FX-4300 (Piledriver): AVX, FMA, BMI1 but no AVX2 or BMI2, so the default build dies with SIGILL.
 const OLD_CPU = "processor\t: 0\nflags\t\t: fpu sse4_1 sse4_2 popcnt avx fma bmi1 f16c\n\nprocessor\t: 1\n";
@@ -131,14 +133,16 @@ describe("download-binary module", () => {
     expect(dl.platformAsset({ platform: "darwin", arch: "x64", env: {}, cpuinfo: OLD_CPU }).asset).toBe("dev-browser-darwin-x64");
   });
 
-  test("CPUs below x86-64-v2 get a clear error instead of a binary that cannot run", () => {
+  test("CPUs (or VM CPU models) without SSE4.2/POPCNT get a warning and the baseline build", () => {
     expect(dl.cpuTooOld(K10_CPU)).toBe(true);
     expect(dl.cpuTooOld(OLD_CPU)).toBe(false);
     expect(dl.cpuTooOld("")).toBe(false);
     const linux = { platform: "linux", arch: "x64" };
-    expect(dl.platformAsset({ ...linux, cpuinfo: K10_CPU, env: {} }).error).toMatch(/SSE4\.2 or POPCNT/);
-    // an explicit choice still wins (for example when a VM hides flags the CPU has)
-    expect(dl.platformAsset({ ...linux, cpuinfo: K10_CPU, env: { DEV_BROWSER_BASELINE: "1" } }).asset).toBe(BASELINE);
+    // qemu64/kvm64 guests report no SSE4.2 while the host runs it, so this is a warning, not an error.
+    expect(dl.cpuWarning({ ...linux, cpuinfo: K10_CPU })).toMatch(/SSE4\.2 or POPCNT.*CPU type to host or x86-64-v2/);
+    expect(dl.cpuWarning({ ...linux, cpuinfo: OLD_CPU })).toBeNull();
+    expect(dl.cpuWarning({ platform: "darwin", arch: "x64", cpuinfo: K10_CPU })).toBeNull();
+    expect(dl.platformAsset({ ...linux, cpuinfo: K10_CPU, env: {} }).asset).toBe(BASELINE);
   });
 
   test("downloadBinary fetches and verifies the baseline asset on a CPU without AVX2/BMI2", async () => {
@@ -151,7 +155,9 @@ describe("download-binary module", () => {
   test("a release without the baseline asset fails with an explanation", async () => {
     const dest = path.join(tmp(), "dev-browser-bin");
     const opts = { base: srv.url("/old"), dest, platform: "linux", arch: "x64", env: {}, cpuinfo: OLD_CPU };
-    await expect(dl.downloadBinary(opts)).rejects.toThrow(/HTTP 404 .*needs dev-browser-linux-x64-baseline.*DEV_BROWSER_BASELINE=0/);
+    await expect(dl.downloadBinary(opts)).rejects.toThrow(/HTTP 404 .*no AVX2 or BMI2 and needs dev-browser-linux-x64-baseline.*DEV_BROWSER_BASELINE=0/);
+    const asked = { ...opts, cpuinfo: NEW_CPU, env: { DEV_BROWSER_BASELINE: "1" } };
+    await expect(dl.downloadBinary(asked)).rejects.toThrow(/DEV_BROWSER_BASELINE asks for dev-browser-linux-x64-baseline/);
     expect(fs.existsSync(dest)).toBe(false);
     const forced = await dl.downloadBinary({ ...opts, env: { DEV_BROWSER_BASELINE: "0" } });
     expect(forced.asset).toBe("dev-browser-linux-x64");
@@ -365,7 +371,8 @@ describe("bin/dev-browser.cjs shim", () => {
       const r = await runNode(path.join(pkg, "bin/dev-browser.cjs"), ["--version"], {}, pkg);
       expect(r.code).toBe(1);
       expect(r.stderr).toContain("killed by SIGILL");
-      expect(r.stderr).toMatch(/DEV_BROWSER_BASELINE=1 npm rebuild -g dev-browser|SSE4\.2 or POPCNT/);
+      // CI runners have AVX2 and BMI2, so the shim must not blame the CPU; other CPUs get the baseline hint.
+      expect(r.stderr).toMatch(/more likely a crash than a CPU mismatch|DEV_BROWSER_BASELINE=1 npm rebuild -g dev-browser|SSE4\.2 or POPCNT/);
     },
   );
 

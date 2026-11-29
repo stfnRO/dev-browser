@@ -23,15 +23,20 @@ function runBinary() {
     const why = r.error ? r.error.message : r.signal ? `killed by ${r.signal}` : "unknown error";
     console.error(`dev-browser: could not run the prebuilt binary ${bin}: ${why}`);
     if (r.signal === "SIGILL" && process.platform === "linux" && process.arch === "x64") {
-      // The default linux-x64 build needs AVX2 and BMI2. postinstall picks the baseline build on
-      // CPUs without them, so this mostly catches a binary copied from another machine or hidden CPU flags.
-      const p = dl.platformAsset();
-      console.error(
-        p.error
-          ? `dev-browser: ${p.error}.`
-          : "dev-browser: SIGILL means this binary uses CPU instructions this machine lacks. To download the baseline\n" +
-              "  build (no AVX2/BMI2), run `DEV_BROWSER_BASELINE=1 npm rebuild -g dev-browser` (drop -g for a project install).",
-      );
+      // The default linux-x64 build needs AVX2 and BMI2; postinstall picks the baseline build on CPUs
+      // without them. Bun's crash handler also ends in SIGILL, so read the CPU flags before blaming them.
+      const tooOld = dl.cpuWarning();
+      const flags = dl.cpuFlags(dl.readCpuinfo({}));
+      if (tooOld) console.error(`dev-browser: ${tooOld}.`);
+      else if (!flags || !(flags.has("avx2") && flags.has("bmi2"))) {
+        // CPU lacks AVX2/BMI2 (or its flags are unknown): the installed binary may be the default build.
+        console.error(
+          "dev-browser: SIGILL can mean this binary uses CPU instructions this machine lacks. To download the\n" +
+            "  baseline build (no AVX2/BMI2), run `DEV_BROWSER_BASELINE=1 npm rebuild -g dev-browser` (drop -g for a project install).",
+        );
+      } else {
+        console.error("dev-browser: this CPU has AVX2 and BMI2, so this SIGILL is more likely a crash than a CPU mismatch.");
+      }
     }
     console.error(
       "dev-browser: hints: check `file " + bin + "` matches this OS/CPU (glibc x64/arm64 and macOS builds only, plus linux-x64-baseline; no musl yet);\n" +

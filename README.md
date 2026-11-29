@@ -43,7 +43,7 @@ for f in sse4_2 popcnt avx2 bmi2; do grep -qw "$f" /proc/cpuinfo && echo "$f yes
 | --- | --- |
 | `avx2` **and** `bmi2` | Upstream: `npm install -g dev-browser`. You do not need this fork. |
 | `sse4_2` and `popcnt`, but no `avx2` or no `bmi2` | **This fork.** |
-| no `sse4_2` | Neither build runs on this CPU. |
+| no `sse4_2` | Neither build runs on this CPU. In a VM, check the CPU type first: generic models such as `qemu64` or `kvm64` hide SSE4.2, so set it to `host` or `x86-64-v2`. |
 
 Typical CPUs that need this fork:
 
@@ -63,6 +63,7 @@ base=https://github.com/stfnRO/dev-browser/releases/latest/download
 curl -fL --remote-name-all "$base/dev-browser-linux-x64-baseline" "$base/SHA256SUMS"
 grep ' dev-browser-linux-x64-baseline$' SHA256SUMS | sha256sum -c - \
   && sudo install -m 755 dev-browser-linux-x64-baseline /usr/local/bin/dev-browser
+hash -r                  # forget a dev-browser this shell already ran from another path
 dev-browser --version    # dev-browser 1.0.0
 dev-browser install      # only if dev-browser cannot find Chrome
 ```

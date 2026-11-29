@@ -61,7 +61,9 @@ function cpuNeedsBaseline(cpuinfo) {
 
 /**
  * True when a /proc/cpuinfo listing shows a CPU below x86-64-v2 (no SSE4.2 or no POPCNT:
- * Core 2, first Atom, AMD K10 and older). Neither x64 build runs there. Unknown input returns false.
+ * Core 2, first Atom, AMD K10 and older), where neither x64 build runs. VMs with a generic CPU
+ * model (qemu64, kvm64) report the same while the host may run the baseline build fine, so
+ * callers only warn. Unknown input returns false.
  */
 function cpuTooOld(cpuinfo) {
   const flags = cpuFlags(cpuinfo);
@@ -95,11 +97,21 @@ function wantsBaseline(opts = {}) {
   return forced !== null ? forced : cpuNeedsBaseline(readCpuinfo(opts));
 }
 
+/** Warning for Linux x64 CPUs (or VM CPU models) that report no SSE4.2 or POPCNT, else null. */
+function cpuWarning(opts = {}) {
+  const osPlatform = opts.platform || os.platform();
+  const osArch = opts.arch || os.arch();
+  if (osPlatform !== "linux" || osArch !== "x64" || !cpuTooOld(readCpuinfo(opts))) return null;
+  return (
+    "this CPU reports no SSE4.2 or POPCNT, which every prebuilt dev-browser x64 binary needs. " +
+    "In a VM with a generic CPU model (qemu64, kvm64), set the CPU type to host or x86-64-v2"
+  );
+}
+
 /**
  * Asset name for this machine, or { error } when there is no prebuilt binary.
  * Windows gets a soft message (package.json has no "os" field on purpose).
- * Linux x64 CPUs without AVX2/BMI2 get `dev-browser-linux-x64-baseline` (see wantsBaseline);
- * CPUs below x86-64-v2 get an error unless DEV_BROWSER_BASELINE forces a choice.
+ * Linux x64 CPUs without AVX2/BMI2 get `dev-browser-linux-x64-baseline` (see wantsBaseline).
  * `opts` ({ platform, arch, env, cpuinfo }) exists for tests; callers pass nothing.
  */
 function platformAsset(opts = {}) {
@@ -111,18 +123,7 @@ function platformAsset(opts = {}) {
   const arch = archMap[osArch];
   if (!plat || !arch) return { error: `no prebuilt binary for ${osPlatform}/${osArch}` };
   if (plat === "windows") return { error: "Windows is not supported yet (planned after 1.0)" };
-  let baseline = false;
-  if (plat === "linux" && arch === "x64") {
-    const forced = baselineOverride(opts.env || process.env);
-    if (forced !== null) baseline = forced;
-    else {
-      const cpuinfo = readCpuinfo(opts);
-      if (cpuTooOld(cpuinfo)) {
-        return { error: "this CPU lacks SSE4.2 or POPCNT (x86-64-v2), which every prebuilt dev-browser x64 binary needs" };
-      }
-      baseline = cpuNeedsBaseline(cpuinfo);
-    }
-  }
+  const baseline = plat === "linux" && arch === "x64" && wantsBaseline(opts);
   return { asset: `dev-browser-${plat}-${arch}${baseline ? "-baseline" : ""}`, plat, arch, baseline };
 }
 
@@ -171,8 +172,9 @@ async function downloadBinary(opts = {}) {
   if (p.error) throw new Error(p.error);
   const { asset } = p;
   // Releases and mirrors made before the baseline build existed do not have it.
+  const why = baselineOverride(opts.env || process.env) ? "DEV_BROWSER_BASELINE asks for" : "this CPU has no AVX2 or BMI2 and needs";
   const noBaseline = p.baseline
-    ? ` (this CPU has no AVX2 or BMI2 and needs ${asset}, which ${base} does not provide; use a release that ` +
+    ? ` (${why} ${asset}, which ${base} does not provide; use a release that ` +
       "ships it, or set DEV_BROWSER_BASELINE=0 to download the default build anyway)"
     : "";
   log(`dev-browser: downloading ${asset} v${VERSION} from ${base}`);
@@ -257,8 +259,11 @@ module.exports = {
   defaultBase,
   downloadBase,
   platformAsset,
+  cpuFlags,
+  readCpuinfo,
   cpuNeedsBaseline,
   cpuTooOld,
+  cpuWarning,
   wantsBaseline,
   findChecksum,
   fetch,
