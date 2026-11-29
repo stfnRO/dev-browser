@@ -22,8 +22,16 @@ function runBinary() {
     // Could not run (musl vs glibc, CPU without AVX2, noexec mount, truncated download) or died by signal.
     const why = r.error ? r.error.message : r.signal ? `killed by ${r.signal}` : "unknown error";
     console.error(`dev-browser: could not run the prebuilt binary ${bin}: ${why}`);
+    if (r.signal === "SIGILL" && process.platform === "linux" && process.arch === "x64") {
+      // The default linux-x64 build needs AVX2 and BMI2; older CPUs need the baseline build.
+      console.error(
+        "dev-browser: SIGILL usually means this CPU lacks AVX2/BMI2. Fetch the baseline build with:\n" +
+          "  DEV_BROWSER_BASELINE=1 npm rebuild -g dev-browser   (global install), or\n" +
+          "  rm " + bin + " && DEV_BROWSER_BASELINE=1 node " + dl.shimPath + " --version",
+      );
+    }
     console.error(
-      "dev-browser: hints: check `file " + bin + "` matches this OS/CPU (glibc x64/arm64 and macOS builds only; no musl/baseline yet);\n" +
+      "dev-browser: hints: check `file " + bin + "` matches this OS/CPU (glibc x64/arm64 and macOS builds only, plus linux-x64-baseline; no musl yet);\n" +
         "  if the download was truncated, delete it and rerun `dev-browser` (it re-downloads) or `npm rebuild -g dev-browser`;\n" +
         "  on a noexec mount or unsupported CPU: git clone https://github.com/" + dl.REPO + " && bun run build" +
         (fs.existsSync(dl.devEntry) ? "\n  (dev checkout: remove " + bin + " and the shim runs " + dl.devEntry + " with bun)." : "."),

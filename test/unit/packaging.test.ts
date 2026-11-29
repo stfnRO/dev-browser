@@ -26,7 +26,13 @@ const dl = require(path.join(ROOT, "scripts/download-binary.cjs")) as {
   devEntry: string;
   defaultBase(): string;
   downloadBase(): string;
-  platformAsset(): { asset?: string; error?: string };
+  platformAsset(opts?: {
+    platform?: string;
+    arch?: string;
+    env?: Record<string, string | undefined>;
+    cpuinfo?: string;
+  }): { asset?: string; error?: string; baseline?: boolean };
+  cpuNeedsBaseline(cpuinfo: string): boolean;
   findChecksum(sums: string, asset: string): string | null;
   downloadBinary(opts?: { base?: string; dest?: string; log?: (m: string) => void }): Promise<{ dest: string }>;
   relinkGlobal(opts?: {
@@ -79,7 +85,37 @@ afterAll(async () => {
 
 describe("download-binary module", () => {
   test("platformAsset names a supported asset on this CI platform", () => {
-    expect(ASSET).toMatch(/^dev-browser-(linux|darwin)-(x64|arm64)$/);
+    expect(ASSET).toMatch(/^dev-browser-(linux|darwin)-(x64|arm64)(-baseline)?$/);
+  });
+
+  // FX-4300 (Piledriver): AVX, FMA, BMI1 but no AVX2 or BMI2, so the default build dies with SIGILL.
+  const OLD_CPU = "processor\t: 0\nflags\t\t: fpu sse4_1 sse4_2 popcnt avx fma bmi1 f16c\n\nprocessor\t: 1\n";
+  const NEW_CPU = "processor\t: 0\nflags\t\t: fpu sse4_2 popcnt avx avx2 fma bmi1 bmi2\n";
+  const NO_BMI2 = "flags\t\t: fpu sse4_2 avx avx2 fma bmi1\n";
+
+  test("cpuNeedsBaseline: true without avx2 or bmi2, false with both or when flags are unknown", () => {
+    expect(dl.cpuNeedsBaseline(OLD_CPU)).toBe(true);
+    expect(dl.cpuNeedsBaseline(NO_BMI2)).toBe(true);
+    expect(dl.cpuNeedsBaseline(NEW_CPU)).toBe(false);
+    expect(dl.cpuNeedsBaseline("")).toBe(false);
+    expect(dl.cpuNeedsBaseline("processor\t: 0\nFeatures\t: fp asimd\n")).toBe(false);
+  });
+
+  test("platformAsset picks the baseline build only for Linux x64 CPUs without AVX2/BMI2", () => {
+    const linux = { platform: "linux", arch: "x64", env: {} };
+    expect(dl.platformAsset({ ...linux, cpuinfo: OLD_CPU })).toMatchObject({ asset: "dev-browser-linux-x64-baseline", baseline: true });
+    expect(dl.platformAsset({ ...linux, cpuinfo: NEW_CPU })).toMatchObject({ asset: "dev-browser-linux-x64", baseline: false });
+    expect(dl.platformAsset({ ...linux, cpuinfo: "" }).asset).toBe("dev-browser-linux-x64");
+    expect(dl.platformAsset({ platform: "linux", arch: "arm64", env: {}, cpuinfo: OLD_CPU }).asset).toBe("dev-browser-linux-arm64");
+    expect(dl.platformAsset({ platform: "darwin", arch: "x64", env: {}, cpuinfo: OLD_CPU }).asset).toBe("dev-browser-darwin-x64");
+  });
+
+  test("DEV_BROWSER_BASELINE=1/0 overrides CPU detection on Linux x64 only", () => {
+    const linux = { platform: "linux", arch: "x64" };
+    expect(dl.platformAsset({ ...linux, cpuinfo: NEW_CPU, env: { DEV_BROWSER_BASELINE: "1" } }).asset).toBe("dev-browser-linux-x64-baseline");
+    expect(dl.platformAsset({ ...linux, cpuinfo: OLD_CPU, env: { DEV_BROWSER_BASELINE: "0" } }).asset).toBe("dev-browser-linux-x64");
+    expect(dl.platformAsset({ ...linux, cpuinfo: OLD_CPU, env: { DEV_BROWSER_BASELINE: "" } }).asset).toBe("dev-browser-linux-x64-baseline");
+    expect(dl.platformAsset({ platform: "darwin", arch: "arm64", env: { DEV_BROWSER_BASELINE: "1" } }).asset).toBe("dev-browser-darwin-arm64");
   });
 
   test("default base is the GitHub release URL for package.json version", () => {

@@ -8,6 +8,8 @@
 //                                (default https://github.com/<REPO>/releases/download/v<VERSION>)
 //   DEV_BROWSER_REPO=owner/name       GitHub repo used to build the default base
 //   DEV_BROWSER_VERSION=x.y.z         release version used to build the default base
+//   DEV_BROWSER_BASELINE=1|0          Linux x64 only: force (1) or refuse (0) the baseline build
+//                                (default: baseline when /proc/cpuinfo lacks avx2 or bmi2)
 "use strict";
 const fs = require("node:fs");
 const path = require("node:path");
@@ -39,17 +41,56 @@ function downloadBase() {
 }
 
 /**
+ * True when a Linux /proc/cpuinfo listing shows a CPU without AVX2 or BMI2. The default
+ * linux-x64 build targets x86-64-v3 (Haswell / Excavator and newer) and dies with SIGILL on
+ * such CPUs, so they need the baseline (x86-64-v2) build. Unknown input returns false.
+ */
+function cpuNeedsBaseline(cpuinfo) {
+  const line = String(cpuinfo || "")
+    .split("\n")
+    .find((l) => /^flags\s*:/.test(l));
+  if (!line) return false;
+  const flags = new Set(line.slice(line.indexOf(":") + 1).trim().split(/\s+/));
+  return !(flags.has("avx2") && flags.has("bmi2"));
+}
+
+/**
+ * Whether this Linux x64 machine should get the baseline build. DEV_BROWSER_BASELINE=1/0
+ * forces the choice; otherwise /proc/cpuinfo decides, and an unreadable file keeps the default build.
+ */
+function wantsBaseline(opts = {}) {
+  const env = opts.env || process.env;
+  const forced = String(env.DEV_BROWSER_BASELINE || "").trim().toLowerCase();
+  if (["1", "true", "yes"].includes(forced)) return true;
+  if (["0", "false", "no"].includes(forced)) return false;
+  let cpuinfo = opts.cpuinfo;
+  if (cpuinfo === undefined) {
+    try {
+      cpuinfo = fs.readFileSync("/proc/cpuinfo", "utf8");
+    } catch {
+      return false;
+    }
+  }
+  return cpuNeedsBaseline(cpuinfo);
+}
+
+/**
  * Asset name for this machine, or { error } when there is no prebuilt binary.
  * Windows gets a soft message (package.json has no "os" field on purpose).
+ * Linux x64 CPUs without AVX2/BMI2 get `dev-browser-linux-x64-baseline` (see wantsBaseline).
+ * `opts` ({ platform, arch, env, cpuinfo }) exists for tests; callers pass nothing.
  */
-function platformAsset() {
+function platformAsset(opts = {}) {
   const platformMap = { darwin: "darwin", linux: "linux", win32: "windows" };
   const archMap = { x64: "x64", arm64: "arm64" };
-  const plat = platformMap[os.platform()];
-  const arch = archMap[os.arch()];
-  if (!plat || !arch) return { error: `no prebuilt binary for ${os.platform()}/${os.arch()}` };
+  const osPlatform = opts.platform || os.platform();
+  const osArch = opts.arch || os.arch();
+  const plat = platformMap[osPlatform];
+  const arch = archMap[osArch];
+  if (!plat || !arch) return { error: `no prebuilt binary for ${osPlatform}/${osArch}` };
   if (plat === "windows") return { error: "Windows is not supported yet (planned after 1.0)" };
-  return { asset: `dev-browser-${plat}-${arch}`, plat, arch };
+  const baseline = plat === "linux" && arch === "x64" && wantsBaseline(opts);
+  return { asset: `dev-browser-${plat}-${arch}${baseline ? "-baseline" : ""}`, plat, arch, baseline };
 }
 
 function fetch(url, redirects = 0) {
@@ -171,6 +212,8 @@ module.exports = {
   defaultBase,
   downloadBase,
   platformAsset,
+  cpuNeedsBaseline,
+  wantsBaseline,
   findChecksum,
   fetch,
   downloadBinary,
