@@ -6,8 +6,8 @@
 > [#145](https://github.com/SawyerHood/dev-browser/issues/145).
 >
 > The baseline binary is built by this fork's [release workflow](.github/workflows/release.yml) with
-> `--target=bun-linux-x64-baseline` and checked under QEMU on an emulated CPU without AVX2. It reports
-> `dev-browser 1.0.0`. Get it from the [releases](https://github.com/stfnRO/dev-browser/releases):
+> `--target=bun-linux-x64-baseline` and checked under QEMU on emulated Intel Nehalem and AMD Piledriver (FX-4300
+> class) CPUs. It reports `dev-browser 1.0.0`. Get it from the [releases](https://github.com/stfnRO/dev-browser/releases):
 >
 > ```bash
 > base=https://github.com/stfnRO/dev-browser/releases/latest/download

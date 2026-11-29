@@ -57,23 +57,28 @@ jobs:
           case "$out" in *"$v"*) ;; *) echo "::error::--version output '$out' does not contain $v"; exit 1 ;; esac
           dist/dev-browser-linux-x64 --help | head -n 1
           (cd dist && sha256sum -c SHA256SUMS)
-      - name: Smoke test linux-x64-baseline binary on an emulated CPU without AVX2/BMI2
-        # QEMU user mode with -cpu Nehalem exposes only SSE4.2-era features (no AVX, AVX2, BMI1, BMI2),
-        # so this run proves the baseline binary does not need them. The default build runs as a control:
-        # it should die under the same CPU model; if it does not, this QEMU does not enforce CPU features.
+      - name: Smoke test linux-x64-baseline binary on emulated CPUs without AVX2/BMI2
+        # QEMU user mode emulates older CPU models: Nehalem (SSE4.2, no AVX) and Opteron_G5 (AMD
+        # Piledriver such as the FX-4300: AVX, FMA, BMI1, no AVX2 or BMI2). It runs in a Debian
+        # container because the runner's own glibc is built for x86-64-v3, so its loader would die
+        # before reaching dev-browser. The default build runs as a control and must die.
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq qemu-user >/dev/null
-          chmod +x dist/dev-browser-linux-x64-baseline
           v="$(node -p 'require("./package.json").version')"
-          out=$(qemu-x86_64 -cpu Nehalem dist/dev-browser-linux-x64-baseline --version)
-          echo "baseline under -cpu Nehalem: $out"
-          case "$out" in *"$v"*) ;; *) echo "::error::baseline --version output '$out' does not contain $v"; exit 1 ;; esac
-          if qemu-x86_64 -cpu Nehalem dist/dev-browser-linux-x64 --version >/dev/null 2>&1; then
-            echo "::warning::default linux-x64 build also ran under -cpu Nehalem, so this QEMU does not enforce CPU features and the check above proves less than intended"
-          else
-            echo "default linux-x64 build fails under -cpu Nehalem, as expected"
-          fi
+          chmod +x dist/dev-browser-linux-x64 dist/dev-browser-linux-x64-baseline
+          docker run --rm -e V="$v" -v "$PWD/dist:/dist:ro" debian:trixie-slim bash -euc '
+            apt-get update -qq && apt-get install -y -qq qemu-user >/dev/null 2>&1
+            qemu-x86_64 --version | head -n 1
+            for m in Nehalem Opteron_G5; do
+              out=$(qemu-x86_64 -cpu $m /dist/dev-browser-linux-x64-baseline --version) || { echo "::error::baseline binary failed under -cpu $m"; exit 1; }
+              echo "baseline under -cpu $m: $out"
+              case "$out" in *"$V"*) ;; *) echo "::error::baseline --version output $out does not contain $V"; exit 1 ;; esac
+            done
+            if qemu-x86_64 -cpu Opteron_G5 /dist/dev-browser-linux-x64 --version >/dev/null 2>&1; then
+              echo "::error::default linux-x64 build ran under -cpu Opteron_G5, so this QEMU does not enforce CPU features"
+              exit 1
+            fi
+            echo "default linux-x64 build dies under -cpu Opteron_G5, as expected"
+          '
       - name: Package check (published tarball is shim + scripts only)
         run: |
           pack_dir="$(mktemp -d)"

@@ -48,7 +48,7 @@ git push origin v1.0.0
 ```
 
 The workflow verifies the tag matches `package.json`, builds and checksums five binaries, smoke-tests Linux x64 (and
-Linux x64 baseline on a QEMU-emulated CPU without AVX2), checks the npm tarball, creates the GitHub release, and
+Linux x64 baseline on QEMU-emulated CPUs without AVX2), checks the npm tarball, creates the GitHub release, and
 publishes npm with provenance. Verify afterward:
 
 ```bash
